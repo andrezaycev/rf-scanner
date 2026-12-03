@@ -1,0 +1,19 @@
+# Сканирование и экспорт WWB
+scans/
+exports/
+RF-*.csv
+
+# Каталоги замеров при любом пути RFSCANNER_DATA
+[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/
+
+# Локальное окружение и кэш Python
+.venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# macOS
+.DS_Store

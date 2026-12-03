@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111822">
+  <title>RF Scanner</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/vendor/plotly.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">⌁</span>
+      <div><h1>RF Scanner</h1><p>Анализ радиоэфира · macOS</p></div>
+    </div>
+    <div class="device-panel">
+      <div class="device"><span id="device-light" class="led"></span><span id="device-status" role="status">Проверка USB…</span></div>
+      <button id="refresh-device" class="icon-button" type="button" aria-label="Обновить статус USB" title="Обновить статус USB">↻</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="card settings">
+      <h2>Параметры замера</h2>
+      <form id="scan-form">
+        <label>Площадка<input id="venue" type="text" maxlength="100" placeholder="Название площадки"></label>
+        <label>Тип замера<select id="scan-type">
+          <option value="Background">Background · фон площадки</option>
+          <option value="IEM Active">IEM Active · включены IEM</option>
+          <option value="Full System">Full System · вся система</option>
+        </select></label>
+        <label>Пресет диапазона<select id="preset">
+          <option value="470,870">470–870 МГц</option>
+          <option value="470,700">470–700 МГц</option>
+          <option value="470,694">470–694 МГц</option>
+          <option value="823,832">823–832 МГц</option>
+          <option value="863,865">863–865 МГц</option>
+          <option value="full">Полный диапазон тюнера</option>
+          <option value="custom">Пользовательский</option>
+        </select></label>
+        <div id="bands"></div>
+        <button id="add-band" class="text-button" type="button">+ Диапазон</button>
+
+        <div class="fields">
+          <label>Шаг, кГц<input id="step" required type="number" min="2" max="500" step="any" value="25"></label>
+          <label>Усиление, дБ<input id="gain" required type="number" min="-9.9" max="55" step="0.1" value="20"></label>
+        </div>
+        <label class="checkbox"><input id="agc" type="checkbox"> AGC тюнера</label>
+        <label>Режим<select id="mode">
+          <option value="manual">Свой хронометраж</option>
+          <option value="60">Quick Scan · 1 мин</option>
+          <option value="300">Standard Scan · 5 мин</option>
+          <option value="900">Concert Scan · 15 мин</option>
+          <option value="continuous">Continuous Scan</option>
+        </select></label>
+        <div class="fields">
+          <label>Интеграция, с<input id="interval" required type="number" min="1" max="120" value="10"></label>
+          <label>Длительность, с<input id="duration" required type="number" min="1" max="86400" value="600"></label>
+        </div>
+        <details id="advanced" class="advanced">
+          <summary>Калибровка и комментарий</summary>
+          <label>Поправка, дБ<input id="correction" required type="number" min="-150" max="100" step="0.01" value="0"></label>
+          <label class="checkbox"><input id="calibrated" type="checkbox"> Сверено с опорным сигналом</label>
+          <p class="panel-note">FFT может показать рост шумового фона. Для подтверждения клиппинга нужны данные ADC.</p>
+          <label>Комментарий<textarea id="comment" rows="2" maxlength="2000" placeholder="Антенна, подключение, условия замера"></textarea></label>
+        </details>
+
+        <div class="scan-buttons">
+          <button id="start" type="submit" class="primary"><span aria-hidden="true">▶</span> Start</button>
+          <button id="stop" type="button" disabled><span aria-hidden="true">■</span> Stop</button>
+        </div>
+        <button id="retry" class="text-button" type="button" disabled>Повторить с меньшим усилением</button>
+      </form>
+    </aside>
+
+    <main>
+      <section class="card scan-card" aria-labelledby="scan-title">
+        <div class="card-header">
+          <div class="scan-heading"><h2 id="scan-title">Спектр</h2><p id="scan-description">RTL-SDR · уровни в относительных дБ</p></div>
+          <div class="card-actions">
+            <button id="show-export" class="primary" type="button" disabled>Export to Shure WWB</button>
+            <button id="reset-peak" type="button" disabled>Reset Peak Hold</button>
+            <button id="fullscreen" class="icon-button" aria-pressed="false" type="button" aria-label="Полноэкранный режим" title="Полноэкранный режим">⛶</button>
+          </div>
+        </div>
+        <div class="metrics">
+          <div><span>Состояние</span><strong id="run-status">Ожидание</strong></div>
+          <div><span>Время</span><strong id="elapsed">00:00</strong></div>
+          <div><span>Полные проходы</span><strong id="cycles">0</strong></div>
+          <div><span>Фактический бин</span><strong id="bin-width">—</strong></div>
+        </div>
+        <div id="progress" class="progress" role="progressbar" aria-label="Прогресс сканирования" aria-valuemin="0" aria-valuemax="100">
+          <div id="progress-fill"></div>
+        </div>
+
+        <div class="chart-toolbar">
+          <div class="trace-options" id="trace-options">
+            <label><input id="trace-current" type="checkbox" checked><i class="swatch current"></i>Current</label>
+            <label><input id="trace-peak" type="checkbox" checked><i class="swatch peak"></i>Peak Hold</label>
+            <label><input id="trace-average" type="checkbox"><i class="swatch average"></i>Average</label>
+            <label><input id="trace-noise" type="checkbox"><i class="swatch noise"></i>Noise Floor</label>
+            <label><input id="trace-markers" type="checkbox" checked>Маркеры</label>
+          </div>
+          <label class="threshold">Порог, <span id="threshold-unit">дБ</span><input id="threshold" type="number" aria-label="Порог занятости" value="-35" min="-250" max="150" step="0.1"></label>
+        </div>
+
+        <div class="chart-container">
+          <div id="spectrum" class="plot" aria-label="Интерактивный график спектра"></div>
+          <div id="spectrum-empty" class="empty-chart">Запустите сканирование или откройте замер из истории</div>
+        </div>
+        <div id="occupancy" class="occupancy" hidden>
+          <canvas id="occupancy-bar" height="8" aria-label="Карта занятости частот"></canvas>
+          <div class="occupancy-meta"><span><i class="swatch busy"></i> Занято</span><span><i class="swatch free"></i> Потенциально свободно</span><span><i class="swatch unknown"></i> Нет данных</span></div>
+          <div id="band-stats" class="band-stats"></div>
+        </div>
+        <div id="diagnostics" class="diagnostics" hidden role="status"></div>
+      </section>
+
+      <section class="card waterfall-card" aria-labelledby="waterfall-title">
+        <div class="card-header compact">
+          <div><h2 id="waterfall-title">Waterfall</h2><p>Последние 50 циклов · частичные отмечены *</p></div>
+          <label class="checkbox"><input type="checkbox" id="show-waterfall" checked> Показать</label>
+        </div>
+        <div class="chart-container" id="waterfall-panel">
+          <div id="waterfall" class="plot" aria-label="Спектр во времени"></div>
+          <div id="waterfall-empty" class="empty-chart">Ожидание данных</div>
+        </div>
+      </section>
+
+      <section class="card tabs-card">
+        <nav class="tabs" aria-label="Данные замера">
+          <button class="tab selected" type="button" data-panel="signals-panel" aria-expanded="true">Сигналы <span id="signal-count">0</span></button>
+          <button class="tab" type="button" data-panel="overlays-panel" aria-expanded="false">Частотные блоки</button>
+          <button class="tab" type="button" data-panel="history-panel" aria-expanded="false">История</button>
+          <button class="tab" type="button" data-panel="export-panel" aria-expanded="false">WWB CSV</button>
+        </nav>
+
+        <section id="signals-panel" class="tab-panel">
+          <div class="table-wrap">
+            <table><thead><tr><th>Центр, МГц</th><th>Диапазон, МГц</th><th>Ширина, кГц</th><th id="signal-unit">Уровень, дБ</th></tr></thead><tbody id="signal-rows"></tbody></table>
+          </div>
+          <p id="no-signals" class="panel-note">Сигналы появятся после замера.</p>
+          <p class="panel-note">Окончательная частотная координация и расчёт интермодуляции выполняются в Wireless Workbench.</p>
+        </section>
+
+        <section id="overlays-panel" class="tab-panel" hidden>
+          <form id="overlay-form" class="overlay-fields">
+            <label>Название<input id="overlay-name" required maxlength="80" placeholder="Например, вокальный комплект"></label>
+            <label>Тип<select id="overlay-kind"><option value="exclude">Исключение</option><option value="mic">Микрофон</option><option value="iem">IEM</option></select></label>
+            <label>От, МГц<input id="overlay-start" required type="number" min="0.1" max="2200" step="any"></label>
+            <label>До, МГц<input id="overlay-end" required type="number" min="0.1" max="2200" step="any"></label>
+            <button type="submit">Добавить</button>
+          </form>
+          <ul id="overlay-list" class="entries"></ul>
+          <p class="panel-note">Отметки отображаются поверх спектра и сохраняются с замером.</p>
+        </section>
+
+        <section id="history-panel" class="tab-panel" hidden>
+          <div class="history-tools">
+            <button id="back-live" type="button">К текущему замеру</button>
+            <button id="clear-compare" type="button" disabled>Очистить сравнение</button>
+          </div>
+          <div id="scan-details" class="panel-note"></div>
+          <ul id="history-list" class="entries"></ul>
+        </section>
+
+        <section id="export-panel" class="tab-panel" hidden>
+          <div class="export-controls">
+            <label>Серия CSV<select id="export-variant">
+              <option value="peak">Peak Hold</option>
+              <option value="average">Average</option>
+              <option value="current">Последний полный проход</option>
+            </select></label>
+            <button id="export" class="primary" type="button" disabled>Скачать CSV <span aria-hidden="true">↓</span></button>
+          </div>
+          <p class="panel-note">CSV без заголовка · частота в МГц · интервал от 25 кГц.</p>
+          <ul id="export-list" class="entries"></ul>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="relative-dialog">
+    <form method="dialog">
+      <h2>Экспорт относительных уровней</h2>
+      <p>WWB интерпретирует вторую колонку как dBm. Этот замер без опорной калибровки. Проверьте пороги исключения в WWB.</p>
+      <div class="card-actions"><button value="cancel">Отмена</button><button class="primary" value="confirm">Экспортировать</button></div>
+    </form>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
